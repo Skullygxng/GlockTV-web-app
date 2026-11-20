@@ -21,6 +21,7 @@ export const STREAMFREE_API = 'https://strmfree.st';
 
 const STREAMS_URL = `${STREAMFREE_API}/api/v1/streams`;
 const REQUEST_TIMEOUT_MS = 12_000;
+const RETRY_DELAY_MS = 1_200;
 
 const NAME_MAX = 140;
 const KEY_MAX = 120;
@@ -129,11 +130,30 @@ export const streamFreeCatalogProvider: PpvCatalogProvider = {
 
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
+    /*
+     * One retry after a beat, for dropped connections and server-side
+     * throttling: the upstream intermittently refuses a poll, and a single
+     * lost request should not cost the pane its whole live-sport half. The
+     * abort timer keeps running, so a retry can never exceed the same budget.
+     */
+    const fetchStreams = async (): Promise<Response> => {
+      const options = { headers: { accept: 'application/json' }, signal: controller?.signal };
+      let response: Response;
+      try {
+        response = await request(STREAMS_URL, options);
+      } catch (reason) {
+        if (controller?.signal.aborted) throw reason;
+        await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        return await request(STREAMS_URL, options);
+      }
+      if ((response.status >= 500 || response.status === 429) && !controller?.signal.aborted) {
+        await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        return await request(STREAMS_URL, options);
+      }
+      return response;
+    };
     try {
-      const response = await request(STREAMS_URL, {
-        headers: { accept: 'application/json' },
-        signal: controller?.signal,
-      });
+      const response = await fetchStreams();
       if (!response.ok) {
         diagnostics.status = 'http_error';
         diagnostics.coverage = 'none';
