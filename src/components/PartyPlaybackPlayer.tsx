@@ -286,7 +286,13 @@ export function PartyPlaybackPlayer({ room, config, isHost, onHostCommand, onHos
 
   return <div className={`party-video party-video--full ${isHost ? 'is-host' : 'is-guest'} ${room.isOfficial ? 'is-official' : ''} ${guestActivated ? 'is-guest-activated' : ''} ${guestUnlocked ? 'is-guest-unlocked' : ''}`}>
     {shouldMountPlayer
-      ? <iframe ref={iframe} key={playbackUrl} title={`${room.titleName} full ${room.mediaType === 'movie' ? 'movie' : 'episode'}`} src={playbackUrl} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" referrerPolicy="strict-origin-when-cross-origin" onLoad={() => setLoaded(true)} />
+      ? <iframe ref={iframe} key={playbackUrl} title={`${room.titleName} full ${room.mediaType === 'movie' ? 'movie' : 'episode'}`} src={playbackUrl} allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" referrerPolicy="strict-origin-when-cross-origin" onLoad={() => {
+        setLoaded(true);
+        /* A page that loaded has answered: its own player is on screen, so the
+           room is not moved off it and the server is not called slow. Providers
+           that post no playback events would otherwise fail over a playing film. */
+        setProviderState((current) => current === 'unavailable' ? current : 'ready');
+      }} />
       : <div className="party-video__paused" role="status" style={imageUrl(room.backdropPath ?? null, 'w1280') ? { '--paused-backdrop': `url(${imageUrl(room.backdropPath ?? null, 'w1280')})` } as React.CSSProperties : undefined}><span><Pause fill="currentColor" /></span><strong>{isHost ? 'Room paused' : 'Paused by the host'}</strong><small>{isHost ? 'Resume when everyone is ready.' : 'Playback will resume for everyone together.'}</small></div>}
     {shouldMountPlayer && providerState !== 'ready' && <div className="party-video__provider-status" role="status">
       <span>{

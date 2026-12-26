@@ -516,8 +516,15 @@ export function PlaybackModal({
     if (stallTimer.current !== null) window.clearTimeout(stallTimer.current);
     stallTimer.current = null;
 
+    /*
+     * The warning is about a server that has not answered at all. Once its page
+     * has loaded, the provider's own player is on screen and it is that player
+     * which shows its loading state - a provider that never posts playback
+     * events must not leave the warning up over a film that is playing.
+     */
     const slowTimer = window.setTimeout(() => {
-      if (!playerReady.current) setPlayerState((current) => current === 'unavailable' ? current : 'slow');
+      if (playerReady.current || providerPageAlive.current) return;
+      setPlayerState((current) => current === 'unavailable' ? current : 'slow');
     }, PLAYBACK_SLOW_MS);
 
     /*
@@ -626,7 +633,12 @@ export function PlaybackModal({
           allowFullScreen
           sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
           referrerPolicy="strict-origin-when-cross-origin"
-          onLoad={() => { providerPageAlive.current = true; }}
+          onLoad={() => {
+            providerPageAlive.current = true;
+            /* The server has answered - its page is up - which is all the
+               connecting notice was waiting to hear. */
+            setPlayerState((current) => current === 'unavailable' ? current : 'loaded');
+          }}
           onError={() => setPlayerState((current) => current === 'loaded' ? current : 'slow')}
         />
         {/*
