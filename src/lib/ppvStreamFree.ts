@@ -21,6 +21,7 @@ export const STREAMFREE_API = 'https://strmfree.st';
 
 const STREAMS_URL = `${STREAMFREE_API}/api/v1/streams`;
 const REQUEST_TIMEOUT_MS = 12_000;
+const RETRY_DELAY_MS = 1_200;
 
 const NAME_MAX = 140;
 const KEY_MAX = 120;
@@ -34,8 +35,12 @@ interface StreamFreeStream {
   stream_key?: unknown;
   match_timestamp?: unknown;
   is_external?: unknown;
+  /* The older payload carried the embeds in these two lists. */
   sources?: unknown;
   live_sources?: unknown;
+  /* The current payload carries one embed plus optional extra pages. */
+  iframe?: unknown;
+  additional_sources?: unknown;
 }
 
 function text(value: unknown, max = NAME_MAX): string {
@@ -77,9 +82,16 @@ function toEvent(row: StreamFreeStream, now: number): PpvEvent | null {
       : null;
   if (!title || !key || startsAtMs === null) return null;
 
+  /* StreamFree has renamed its embed fields at least once: older rows carried
+     `sources` and a `live_sources` list, current rows carry one `iframe` plus
+     `additional_sources`. Both shapes are accepted, so a future flip back —
+     or rows in either shape — cannot take the tab dark again. A URL is never
+     truncated: a sliced URL is a broken one. */
   const live = httpsUrls(row.live_sources);
-  const all = httpsUrls(row.sources);
-  const embeds = [...new Set([...live, ...all])];
+  const rest = [...httpsUrls(row.sources), ...httpsUrls(row.additional_sources)];
+  const iframe =
+    typeof row.iframe === 'string' && row.iframe.startsWith('https://') ? row.iframe : '';
+  const embeds = [...new Set([...live, ...rest, ...(iframe ? [iframe] : [])])];
   if (!embeds.length) return null;
 
   const upstream = text(row.category, LABEL_MAX).toLowerCase();
@@ -118,11 +130,30 @@ export const streamFreeCatalogProvider: PpvCatalogProvider = {
 
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
+    /*
+     * One retry after a beat, for dropped connections and server-side
+     * throttling: the upstream intermittently refuses a poll, and a single
+     * lost request should not cost the pane its whole live-sport half. The
+     * abort timer keeps running, so a retry can never exceed the same budget.
+     */
+    const fetchStreams = async (): Promise<Response> => {
+      const options = { headers: { accept: 'application/json' }, signal: controller?.signal };
+      let response: Response;
+      try {
+        response = await request(STREAMS_URL, options);
+      } catch (reason) {
+        if (controller?.signal.aborted) throw reason;
+        await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        return await request(STREAMS_URL, options);
+      }
+      if ((response.status >= 500 || response.status === 429) && !controller?.signal.aborted) {
+        await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        return await request(STREAMS_URL, options);
+      }
+      return response;
+    };
     try {
-      const response = await request(STREAMS_URL, {
-        headers: { accept: 'application/json' },
-        signal: controller?.signal,
-      });
+      const response = await fetchStreams();
       if (!response.ok) {
         diagnostics.status = 'http_error';
         diagnostics.coverage = 'none';
@@ -148,7 +179,17 @@ export const streamFreeCatalogProvider: PpvCatalogProvider = {
       diagnostics.admittedEvents = events.length;
       diagnostics.malformedRowCount = Math.max(0, rows.length - events.length);
       diagnostics.status = events.length ? 'success' : 'empty_success';
-      diagnostics.coverage = 'complete';
+      /*
+       * A 200 whose every row failed to parse is not a complete "nothing is
+       * scheduled" answer — it is a schema this code no longer understands.
+       * Reporting it as partial coverage makes the aggregator union in the
+       * last good catalog and raise the stale notice, instead of letting the
+       * list quietly empty while the diagnostics say success.
+       */
+      diagnostics.coverage =
+        events.length || !rows.length || diagnostics.malformedRowCount < rows.length
+          ? 'complete'
+          : 'partial';
       return { events, diagnostics };
     } catch {
       diagnostics.status = 'network_or_cors_error';

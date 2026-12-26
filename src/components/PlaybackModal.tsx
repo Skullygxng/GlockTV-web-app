@@ -150,6 +150,17 @@ export function PlaybackModal({
   const [unmuteTried, setUnmuteTried] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const playerReady = useRef(false);
+  /*
+   * The provider's page has answered: it fired load, or it has posted
+   * something. That is not playback - the player inside may still be booting -
+   * but it does mean the server is there, so it is never failed over on a timer.
+   */
+  const providerPageAlive = useRef(false);
+  /*
+   * The viewer picked this server by hand, or asked to retry it. A server
+   * somebody chose is never taken away from them by the slow-server timer.
+   */
+  const userPickedServer = useRef(false);
   const attemptedServers = useRef(new Set<string>());
   /* The server a position was observed on, read by record() without making it
      depend on the state value and re-subscribe the message listener. */
@@ -221,6 +232,9 @@ export function PlaybackModal({
       ? getDefaultPlaybackServerId(compatibleServers, item.mediaType)
       : serverId;
     attemptedServers.current = new Set();
+    /* Holding the server they are on, the viewer has said which one they want;
+       after every server has failed, retrying starts over from the default. */
+    userPickedServer.current = !everyServerFailed;
     playerReady.current = false;
     setPlayerState('loading');
     const target = compatibleServers.find((server) => server.id === targetId);
@@ -237,6 +251,7 @@ export function PlaybackModal({
     const nextServer = compatibleServers.find((server) => server.id === nextId);
     if (!nextServer) return;
 
+    userPickedServer.current = true;
     const canResumeNext = canResumePlaybackServer(nextServer, item.mediaType);
     serverIdRef.current = nextId;
     record(true);
@@ -303,6 +318,9 @@ export function PlaybackModal({
     progressPosition.current = resumePoint;
     progressDuration.current = canResumeSaved ? saved?.durationSeconds : undefined;
     attemptedServers.current = new Set();
+    /* A new episode is a fresh load: which server the viewer picked for the
+       last one says nothing about this one. */
+    userPickedServer.current = false;
     playerReady.current = false;
     // savedFor is intentionally excluded: it changes identity on every recorded
     // position, and re-running this mid-playback would reset the player.
@@ -366,6 +384,8 @@ export function PlaybackModal({
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframe.current?.contentWindow) return;
       if (activeServer?.commandMode === 'cinesrc' && event.origin !== 'https://cinesrc.st') return;
+      /* Anything the provider's own page says proves the server answered. */
+      providerPageAlive.current = true;
 
       if (activeServer?.commandMode === 'cinesrc') {
         const name = cineSrcEventName(event.data);
@@ -488,6 +508,7 @@ export function PlaybackModal({
     if (!playbackUrl) return;
 
     playerReady.current = false;
+    providerPageAlive.current = false;
     setPlayerState('loading');
     setStalled(false);
     playbackAdvanced.current = false;
@@ -499,8 +520,16 @@ export function PlaybackModal({
       if (!playerReady.current) setPlayerState((current) => current === 'unavailable' ? current : 'slow');
     }, PLAYBACK_SLOW_MS);
 
+    /*
+     * Automatic failover is only for a server that never answered at all: the
+     * frame has not loaded, it has said nothing, and the viewer has not picked
+     * it. A page that has loaded puts the player on screen in front of them,
+     * and moving them off it on a timer is how a stream that was finally about
+     * to start got swapped out from under them. From there the slow notice
+     * offers "Next server" and the decision stays theirs.
+     */
     const fallbackTimer = window.setTimeout(() => {
-      if (playerReady.current) return;
+      if (playerReady.current || providerPageAlive.current || userPickedServer.current) return;
       if (!providerAllowsAutomaticFailover(activeServer)) {
         setPlayerState((current) => current === 'unavailable' ? current : 'slow');
         return;
@@ -585,6 +614,9 @@ export function PlaybackModal({
         </div>
       </header>
       {playbackUrl ? <div className="playback-frame" aria-busy={playerState !== 'loaded'}>
+        {/* The frame's load event is not playback - the player inside may still
+            be booting - but it does prove the server answered, which stands the
+            automatic failover down. */}
         <iframe
           ref={iframe}
           key={`${playbackUrl}-${playerRevision}`}
@@ -594,7 +626,7 @@ export function PlaybackModal({
           allowFullScreen
           sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
           referrerPolicy="strict-origin-when-cross-origin"
-          onLoad={() => undefined}
+          onLoad={() => { providerPageAlive.current = true; }}
           onError={() => setPlayerState((current) => current === 'loaded' ? current : 'slow')}
         />
         {/*
@@ -614,21 +646,26 @@ export function PlaybackModal({
           </button>
           <button type="button" className="playback-next-episode__dismiss" aria-label="Dismiss next episode" onClick={() => setNextEpisode(null)}><X /></button>
         </div>}
-        {playerState !== 'loaded' && <div className={`playback-status playback-status--${playerState}`} role="status">
-          {playerState !== 'unavailable' && <LoaderCircle className="spin" />}
-          <span>{
-            playerState === 'unavailable'
-              ? 'Provider unavailable. Try another server or retry.'
-              : playerState === 'slow'
-                ? 'This server is taking too long.'
-                : `Connecting to ${activeServer?.label ?? 'server'}...`
-          }</span>
-          {(playerState === 'slow' || playerState === 'unavailable') && <div className="playback-status__actions">
-            <button type="button" onClick={retry}>Retry</button>
-            {compatibleServers.length > 1 && <button type="button" onClick={nextServer}>Next server</button>}
-          </div>}
+        {playerState === 'loading' && <div className="playback-status playback-status--loading" role="status">
+          <LoaderCircle className="spin" />
+          <span>{`Connecting to ${activeServer?.label ?? 'server'}...`}</span>
         </div>}
       </div> : <div className="playback-unconfigured"><Film /><strong>Playback source not connected</strong><p>Add your authorized {item.mediaType === 'movie' ? 'movie' : 'TV'} embed URL template to the {site.name} environment configuration.</p></div>}
+      {/*
+        * A slow or failed server is reported BELOW the frame, never over it.
+        * The provider's own controls live inside that frame, and this bar used
+        * to sit on top of them exactly while the viewer waited to press play.
+        */}
+      {playbackUrl && (playerState === 'slow' || playerState === 'unavailable') && <div className={`playback-status playback-status--below playback-status--${playerState}`} role="status">
+        {playerState !== 'unavailable' && <LoaderCircle className="spin" />}
+        <span>{playerState === 'unavailable'
+          ? 'Provider unavailable. Try another server or retry.'
+          : 'This server is taking too long.'}</span>
+        <div className="playback-status__actions">
+          <button type="button" onClick={retry}>Retry</button>
+          {compatibleServers.length > 1 && <button type="button" onClick={nextServer}>Next server</button>}
+        </div>
+      </div>}
       {/*
         * Drawn BELOW the frame, never over it: the speaker this points at is
         * the provider's own control, inside their frame, and anything painted

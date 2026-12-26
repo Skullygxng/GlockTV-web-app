@@ -2,7 +2,15 @@ import type { MediaItem } from './media';
 import type { PlaybackServer } from './playback';
 
 export const PLAYBACK_SLOW_MS = 8_000;
-export const PLAYBACK_FALLBACK_MS = 14_000;
+/*
+ * How long a server that has not answered at all gets before the player moves
+ * to the next one by itself. It is deliberately generous: a phone on a weak
+ * connection can take a while to load a provider's page, and failing over a
+ * frame that was about to come up is worse than waiting a few more seconds.
+ * Once the page has loaded, the timer stands down and the slow notice offers
+ * the next server instead.
+ */
+export const PLAYBACK_FALLBACK_MS = 20_000;
 export const PARTY_PLAYBACK_FALLBACK_MS = 22_000;
 /*
  * How long a player may sit "ready" with its clock not moving before the

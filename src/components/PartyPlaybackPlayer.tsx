@@ -100,6 +100,9 @@ export function PartyPlaybackPlayer({ room, config, isHost, onHostCommand, onHos
   const [loaded, setLoaded] = useState(false);
   const [providerState, setProviderState] = useState<'loading' | 'ready' | 'slow' | 'unavailable'>('loading');
   const attemptedServers = useRef(new Set<string>());
+  /* A provider picked by hand, or asked to retry, is never swapped out by the
+     dead-provider timer: the slow notice's own buttons stay for that. */
+  const userChoseServer = useRef(false);
   const [guestActivated, setGuestActivated] = useState(false);
   const [guestUnlocked, setGuestUnlocked] = useState(false);
   const servers = useMemo(() => getPlaybackServers(config), [config]);
@@ -117,6 +120,7 @@ export function PartyPlaybackPlayer({ room, config, isHost, onHostCommand, onHos
     lastPlayerTime.current = 0;
     lastHealthReport.current = { at: 0, status: '', offset: Number.NaN };
     attemptedServers.current = new Set();
+    userChoseServer.current = false;
     setLoaded(false);
     setProviderState('loading');
   }, [room.episodeNumber, room.mediaType, room.seasonNumber, room.titleId]);
@@ -214,7 +218,7 @@ export function PartyPlaybackPlayer({ room, config, isHost, onHostCommand, onHos
   useEffect(() => {
     if (!shouldMountPlayer || providerState === 'ready' || providerState === 'slow' || providerState === 'unavailable') return;
     const timer = window.setTimeout(() => {
-      if (!providerAllowsAutomaticFailover(activeServer)) {
+      if (!providerAllowsAutomaticFailover(activeServer) || userChoseServer.current) {
         setProviderState('slow');
         return;
       }
@@ -252,6 +256,7 @@ export function PartyPlaybackPlayer({ room, config, isHost, onHostCommand, onHos
   };
 
   const chooseServer = (nextServerId: string) => {
+    userChoseServer.current = true;
     if (isHost) onHostServerChange?.(nextServerId);
     else setServerOverride(nextServerId === roomServerId ? '' : nextServerId);
     setServerOpen(false);
@@ -263,6 +268,7 @@ export function PartyPlaybackPlayer({ room, config, isHost, onHostCommand, onHos
 
   const retryProvider = () => {
     attemptedServers.current = new Set();
+    userChoseServer.current = true;
     setProviderState('loading');
     setLoaded(false);
   };

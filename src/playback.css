@@ -255,3 +255,35 @@ body.playback-open {
 }
 
 .playback-muted-start--hint { display: block; }
+
+/*
+ * The connecting pill is the only status drawn over the frame, and it takes no
+ * taps. A slow or failed server is reported below the frame like the notices
+ * above: its Retry and Next server buttons used to sit on top of the
+ * provider's own controls, exactly when the viewer was waiting to press play.
+ */
+.playback-status--below {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  max-width: none;
+  min-height: 0;
+  padding: 9px 18px;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, .06);
+  border-radius: 0;
+  background: #0d0a13;
+  color: #c9bedd;
+  font-size: 10px;
+  line-height: 1.5;
+  backdrop-filter: none;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  text-align: left;
+}
+
+.playback-status--below svg { width: 16px; }
+.playback-status--below .playback-status__actions { margin-left: auto; }
+.playback-status--below button { min-height: 36px; padding: 0 14px; font-size: 10px; }
